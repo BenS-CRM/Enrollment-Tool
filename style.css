@@ -12,7 +12,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-header, main { max-width: 1050px; margin: 0 auto; padding: 0 16px; }
+header, main { max-width: 1240px; margin: 0 auto; padding: 0 16px; }
 header h1 { font-size: 1.5rem; margin: 20px 0 8px; }
 main { padding-bottom: 48px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px; margin: 14px 0; }
@@ -33,7 +33,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .row-actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0 4px; }
 .tablewrap { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; min-width: 900px; }
-#regs { min-width: 1060px; }
+#regs { min-width: 980px; }
+#regs th.chk label { flex-direction: column; gap: 3px; }
 #regs input[type=text], #regs input[type=email] { min-width: 150px; }
 #regs .r-tz { min-width: 170px; }
 #regs .r-order { min-width: 170px; }
@@ -46,7 +47,7 @@ th, td { padding: 6px 6px; text-align: left; vertical-align: middle; border-bott
 th { font-size: .85rem; color: var(--muted); }
 th label { font-weight: 600; margin: 0; display: inline-flex; gap: 4px; align-items: center; }
 td.num { color: var(--muted); width: 28px; }
-td.chk, th.chk { text-align: center; width: 54px; }
+td.chk, th.chk { text-align: center; width: 46px; }
 .sr { position: absolute; left: -9999px; }
 .errors { background: var(--warn-bg); color: var(--warn-text); border-radius: 8px; padding: 10px 14px 10px 32px; margin: 12px 0; }
 .banner { background: var(--warn-bg); color: var(--warn-text); padding: 8px 12px; border-radius: 8px; font-weight: 600; }
