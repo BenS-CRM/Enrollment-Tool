@@ -26,6 +26,15 @@
     </section>
 
     <div id="app" hidden>
+      <section id="quota" class="card quota" aria-live="polite">
+        <div class="quota-head">
+          <span id="quota-big" class="quota-big">–</span>
+          <span class="quota-label">enrollments available right now <small>(one person in one session = 1 enrollment)</small></span>
+          <button type="button" id="quota-refresh" class="ghost">Refresh</button>
+        </div>
+        <p id="quota-detail" class="hint">Checking…</p>
+      </section>
+
       <form id="form" novalidate>
         <!-- Step 1: store details -->
         <section class="card">
@@ -53,6 +62,14 @@
               <label for="deftz">Default time zone for registrants</label>
               <select id="deftz"></select>
             </div>
+            <div>
+              <label for="deford">Default class order</label>
+              <select id="deford">
+                <option value="inorder">In order (one batch)</option>
+                <option value="next">Next available</option>
+              </select>
+              <small>You can change this for each person below.</small>
+            </div>
           </div>
         </section>
 
@@ -64,7 +81,7 @@
             <table id="regs">
               <thead>
                 <tr>
-                  <th>#</th><th>Name</th><th>Email</th><th>Time zone</th>
+                  <th>#</th><th>Name</th><th>Email</th><th>Time zone</th><th>Class order</th>
                   <th class="chk"><label><input type="checkbox" data-all="0" checked> S1</label></th>
                   <th class="chk"><label><input type="checkbox" data-all="1" checked> S2</label></th>
                   <th class="chk"><label><input type="checkbox" data-all="2" checked> S3</label></th>
@@ -85,6 +102,7 @@
             <textarea id="paste" rows="5"></textarea>
             <button type="button" id="paste-add">Add these people</button>
           </div>
+          <p class="hint"><strong>In order:</strong> each session is the next class after the one before it, so the sessions run as one batch. <strong>Next available:</strong> each ticked session is simply the next open class on or after the earliest date, in any order. Use it for someone joining part-way through a batch, for example Sessions 2-5 now and Session 1 next month.</p>
           <p class="legend">S1 Messenger and Customers · S2 Surveys and Reviews · S3 Impactful Marketing · S4 Automations &amp; Visibility · S5 Deals &amp; Tasks</p>
         </section>
 

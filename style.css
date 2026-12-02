@@ -32,7 +32,12 @@ button.ghost { background: transparent; }
 button:disabled { opacity: .5; cursor: not-allowed; }
 .row-actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0 4px; }
 .tablewrap { overflow-x: auto; }
-table { border-collapse: collapse; width: 100%; min-width: 760px; }
+table { border-collapse: collapse; width: 100%; min-width: 900px; }
+.quota { padding-bottom: 8px; }
+.quota-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.quota-big { font-size: 2.2rem; font-weight: 700; line-height: 1; min-width: 2ch; color: var(--accent); }
+.quota-label { flex: 1; font-weight: 600; }
+.quota-label small { display: block; font-weight: 400; color: var(--muted); }
 th, td { padding: 6px 6px; text-align: left; vertical-align: middle; border-bottom: 1px solid var(--line); }
 th { font-size: .85rem; color: var(--muted); }
 th label { font-weight: 600; margin: 0; display: inline-flex; gap: 4px; align-items: center; }

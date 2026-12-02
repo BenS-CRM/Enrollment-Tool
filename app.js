@@ -28,6 +28,7 @@
     "Session 1: Messenger and Customers", "Session 2: Surveys and Reviews",
     "Session 3: Impactful Marketing", "Session 4: Automations & Visibility", "Session 5: Deals & Tasks",
   ];
+  const ORDER_LABEL = { inorder: "In order", next: "Next available" };
   const COMMON_TZ = [
     ["America/New_York", "Eastern"], ["America/Chicago", "Central"], ["America/Denver", "Mountain"],
     ["America/Phoenix", "Arizona (no daylight time)"], ["America/Los_Angeles", "Pacific"],
@@ -90,6 +91,7 @@
   /* ---------------------------------------------------------------- state */
   let token = null;
   let current = null; // the reviewed batch
+  let busy = false;   // true while bookings are being sent
   try { token = sessionStorage.getItem("enroll_token"); } catch (_) { /* storage blocked: fine */ }
 
   /* ------------------------------------------------------------------ api */
@@ -125,10 +127,42 @@
   }
 
   /* ----------------------------------------------------------------- gate */
+  /* ------------------------------------------------- availability panel */
+  function dur(s) {
+    s = Math.max(0, Math.round(s));
+    if (s < 90) return s + " seconds";
+    const m = Math.round(s / 60);
+    if (m < 90) return m + " minutes";
+    return Math.round(m / 60) + " hours";
+  }
+  function showQuota(q) {
+    const w = q.windows;
+    const avail = Math.max(0, Math.min(w.hour.remaining, w.day.remaining));
+    $("#quota-big").textContent = String(avail);
+    const people = Math.floor(avail / 5);
+    let text = `This hour: ${w.hour.remaining} of ${w.hour.cap} left · Today: ${w.day.remaining} of ${w.day.cap} left · This minute: ${w.minute.remaining} of ${w.minute.cap} (the tool paces itself). `;
+    if (avail === 0) {
+      const wait = Math.max(w.hour.remaining <= 0 ? w.hour.resets_in : 0, w.day.remaining <= 0 ? w.day.resets_in : 0);
+      text += `The next opening is in about ${dur(wait)}.`;
+    } else {
+      text += `That is enough for ${people} ${people === 1 ? "person" : "people"} in all 5 sessions, or up to ${avail} single sessions.`;
+    }
+    if (q.dry_run) text += " Test mode is on, so nothing is being counted.";
+    $("#quota-detail").textContent = text;
+  }
+  async function refreshQuota() {
+    const r = await api("/quota");
+    if (r.status === 401) { signOut("Your session expired. Please sign in again."); return; }
+    if (r.ok) showQuota(r.data); else $("#quota-detail").textContent = r.message;
+  }
+  $("#quota-refresh").addEventListener("click", refreshQuota);
+  setInterval(() => { if (!busy && !$("#app").hidden) refreshQuota(); }, 60000);
+
   function showApp(testMode) {
     $("#gate").hidden = true;
     $("#app").hidden = false;
     $("#mode-banner").hidden = !testMode;
+    refreshQuota();
   }
   $("#gate-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -164,6 +198,13 @@
     return sel;
   }
 
+  function orderSelect() {
+    return h("select", { class: "r-order", "aria-label": "Class order" },
+      h("option", { value: "", text: "Same as default" }),
+      h("option", { value: "inorder", text: "In order" }),
+      h("option", { value: "next", text: "Next available" }));
+  }
+
   function renumber() { $$("#rows tr").forEach((tr, i) => { $(".num", tr).textContent = i + 1; }); }
 
   function addRow(d = {}) {
@@ -172,6 +213,7 @@
       h("td", {}, h("input", { type: "text", class: "r-name", placeholder: "First Last", autocomplete: "off", "aria-label": "Name", maxlength: "100", value: d.name || "" })),
       h("td", {}, h("input", { type: "email", class: "r-email", placeholder: "name@store.com", autocomplete: "off", "aria-label": "Email", maxlength: "200", value: d.email || "" })),
       h("td", {}, tzSelect(true)),
+      h("td", {}, orderSelect()),
       ...[0, 1, 2, 3, 4].map((i) => h("td", { class: "chk" }, h("input", { type: "checkbox", "data-s": i, "aria-label": "Session " + (i + 1), checked: d.sessions ? !!d.sessions[i] : true }))),
       h("td", {}, h("button", { type: "button", class: "ghost", "aria-label": "Remove this registrant", onclick: () => { tr.remove(); renumber(); } }, "✕")),
     );
@@ -215,6 +257,7 @@
     const dms = $("#dms").value;
     const date = $("#earliest").value;
     const defTz = $("#deftz").value;
+    const defOrder = $("#deford").value;
     if (!business) errs.push("Enter the business name.");
     if (!dms) errs.push("Choose the DMS (it decides which Session 1 and which Sessions 2 to 5 are used).");
     if (!date) errs.push("Choose the earliest class date.");
@@ -234,7 +277,7 @@
       emails.add(email); names.add(name.toLowerCase());
       const sessions = $$("input[data-s]", tr).map((c) => c.checked);
       if (!sessions.some(Boolean)) errs.push(who + ": tick at least one session.");
-      regs.push({ name, email, tz: $(".r-tz", tr).value || defTz, sessions });
+      regs.push({ name, email, tz: $(".r-tz", tr).value || defTz, order: $(".r-order", tr).value || defOrder, sessions });
     });
     if (!regs.length) errs.push("Add at least one registrant.");
     return { errs, business, dms, date, regs };
@@ -260,19 +303,32 @@
     return null;
   }
 
-  // One shared batch: each wanted session is the next open class after the one before it.
-  async function findBatch(dms, date, wanted) {
+  // Returns a Map keyed "inorder:<session>" or "next:<session>" -> { event_type, start }.
+  //  - In order: everyone using it shares one batch; each session is the next open class
+  //    after the one before it.
+  //  - Next available: each session is simply the next open class on or after the earliest date.
+  async function planSlots(dms, date, regs) {
     const [y, m, d] = date.split("-").map(Number);
-    let minStart = Math.max(midnightUtc(y, m, d, CENTRAL), Math.ceil((Date.now() + 3600000) / 1000) * 1000);
-    const out = {};
-    for (const idx of wanted) {
+    const floor = Math.max(midnightUtc(y, m, d, CENTRAL), Math.ceil((Date.now() + 3600000) / 1000) * 1000);
+    const slots = new Map();
+    const wantedBy = (mode) => [0, 1, 2, 3, 4].filter((i) => regs.some((r) => r.order === mode && r.sessions[i]));
+    const none = (idx) => new Error(`No open class found for ${SESSION_NAMES[idx]} within 8 weeks of the chosen date.`);
+
+    let minStart = floor;
+    for (const idx of wantedBy("inorder")) {
       const et = EVENT_TYPES[dms][idx];
       const slot = await earliestSlot(et, minStart);
-      if (!slot) throw new Error(`No open class found for ${SESSION_NAMES[idx]} within 8 weeks of the chosen date.`);
-      out[idx] = { event_type: et, start: slot };
+      if (!slot) throw none(idx);
+      slots.set("inorder:" + idx, { event_type: et, start: slot });
       minStart = nextMidnight(Date.parse(slot), CENTRAL);
     }
-    return out;
+    for (const idx of wantedBy("next")) {
+      const et = EVENT_TYPES[dms][idx];
+      const slot = await earliestSlot(et, floor);
+      if (!slot) throw none(idx);
+      slots.set("next:" + idx, { event_type: et, start: slot });
+    }
+    return slots;
   }
 
   /* ------------------------------------------------------------- preview */
@@ -285,17 +341,19 @@
     const btn = $("#preview");
     btn.disabled = true; btn.textContent = "Finding classes…";
     try {
-      const wanted = [0, 1, 2, 3, 4].filter((i) => c.regs.some((r) => r.sessions[i]));
-      const batch = await findBatch(c.dms, c.date, wanted);
+      const slots = await planSlots(c.dms, c.date, c.regs);
       const q = await api("/quota");
       if (q.status === 401) throw Object.assign(new Error("Your session expired. Please sign in again."), { auth: true });
       if (!q.ok) throw new Error(q.message);
 
       const jobs = [];
       for (const r of c.regs) r.sessions.forEach((on, i) => {
-        if (on) jobs.push({ reg: r, idx: i, event_type: batch[i].event_type, start: batch[i].start, status: "pending", note: "" });
+        if (on) {
+          const s = slots.get(r.order + ":" + i);
+          jobs.push({ reg: r, idx: i, event_type: s.event_type, start: s.start, status: "pending", note: "" });
+        }
       });
-      current = { ...c, batch, jobs, test: q.data.dry_run };
+      current = { ...c, jobs, test: q.data.dry_run };
       renderPlan(q.data);
     } catch (err) {
       if (err.auth) signOut(err.message); else showErrors([err.message]);
@@ -305,7 +363,8 @@
   });
 
   function renderPlan(q) {
-    const { jobs, regs, batch, business, dms, test } = current;
+    const { jobs, regs, business, dms, test } = current;
+    showQuota(q);
     const w = q.windows;
     const n = jobs.length;
     const mins = Math.max(1, Math.ceil(n / Math.max(1, w.minute.cap)));
@@ -314,20 +373,26 @@
 
     body.append(h("p", {}, h("strong", { text: business }), " · " + dms + " · " + regs.length + " registrant" + (regs.length === 1 ? "" : "s") + " · " + n + " booking" + (n === 1 ? "" : "s")));
 
-    const classRows = Object.keys(batch).map(Number).sort().map((i) =>
-      h("tr", {}, h("td", { text: SESSION_NAMES[i] }), h("td", { text: fmt(batch[i].start, CENTRAL) }),
-        h("td", { text: String(regs.filter((r) => r.sessions[i]).length) })));
+    const classMap = new Map(); // one row per distinct class
+    for (const j of jobs) {
+      const k = j.idx + "|" + j.start;
+      if (!classMap.has(k)) classMap.set(k, { idx: j.idx, start: j.start, people: 0, orders: new Set() });
+      const e = classMap.get(k); e.people++; e.orders.add(ORDER_LABEL[j.reg.order]);
+    }
+    const classRows = [...classMap.values()].sort((a, b) => a.idx - b.idx || a.start.localeCompare(b.start)).map((e) =>
+      h("tr", {}, h("td", { text: SESSION_NAMES[e.idx] }), h("td", { text: fmt(e.start, CENTRAL) }),
+        h("td", { text: String(e.people) }), h("td", { text: [...e.orders].join(", ") })));
     body.append(h("div", { class: "tablewrap" }, h("table", { class: "result-table" },
-      h("thead", {}, h("tr", {}, h("th", { text: "Class" }), h("th", { text: "Starts (Central)" }), h("th", { text: "People" }))),
+      h("thead", {}, h("tr", {}, h("th", { text: "Class" }), h("th", { text: "Starts (Central)" }), h("th", { text: "People" }), h("th", { text: "Order" }))),
       h("tbody", {}, classRows))));
 
     const personRows = regs.map((r) => h("tr", {},
-      h("td", { text: r.name }), h("td", { text: r.tz.replace(/_/g, " ") }),
-      h("td", {}, Object.keys(batch).map(Number).sort().filter((i) => r.sessions[i]).map((i) =>
-        h("div", {}, "S" + (i + 1) + ": " + fmt(batch[i].start, r.tz))))));
+      h("td", { text: r.name }), h("td", { text: r.tz.replace(/_/g, " ") }), h("td", { text: ORDER_LABEL[r.order] }),
+      h("td", {}, jobs.filter((j) => j.reg === r).map((j) =>
+        h("div", {}, "S" + (j.idx + 1) + ": " + fmt(j.start, r.tz))))));
     body.append(h("h3", { text: "Times in each person's own time zone" }));
     body.append(h("div", { class: "tablewrap" }, h("table", { class: "result-table" },
-      h("thead", {}, h("tr", {}, h("th", { text: "Name" }), h("th", { text: "Time zone" }), h("th", { text: "Class times" }))),
+      h("thead", {}, h("tr", {}, h("th", { text: "Name" }), h("th", { text: "Time zone" }), h("th", { text: "Order" }), h("th", { text: "Class times" }))),
       h("tbody", {}, personRows))));
 
     // Quota
@@ -365,6 +430,7 @@
   $("#start").addEventListener("click", async () => {
     $("#plan").hidden = true;
     $("#progress").hidden = false;
+    busy = true;
     const jobs = current.jobs;
     const bar = $("#bar");
     bar.max = jobs.length; bar.value = 0;
@@ -382,7 +448,7 @@
           event_type: j.event_type, start_time: j.start, name: j.reg.name, email: j.reg.email,
           business: current.business, timezone: j.reg.tz,
         } });
-        if (r.status === 401) { signOut("Your session expired. Please sign in again."); return; }
+        if (r.status === 401) { busy = false; signOut("Your session expired. Please sign in again."); return; }
         if (r.status === 429) { await countdown(30, label); continue; }
         if (!r.ok) { j.status = "error"; j.note = r.message; break; }
         const d = r.data || {};
@@ -400,6 +466,8 @@
       bar.value = i + 1;
     }
     $("#progress").hidden = true;
+    busy = false;
+    refreshQuota();
     renderReadout();
   });
 
@@ -457,8 +525,8 @@
   });
   $("#csv").addEventListener("click", () => {
     const { jobs, business, dms } = current;
-    const rows = [["Name", "Email", "Business", "DMS", "Time zone", "Session", "Class start (their time zone)", "Class start (Central)", "Class start (UTC)", "Status", "Note"]];
-    for (const j of jobs) rows.push([j.reg.name, j.reg.email, business, dms, j.reg.tz, SESSION_NAMES[j.idx], fmt(j.start, j.reg.tz), fmt(j.start, CENTRAL), j.start, STATUS_TEXT[j.status] || j.status, j.note]);
+    const rows = [["Name", "Email", "Business", "DMS", "Time zone", "Class order", "Session", "Class start (their time zone)", "Class start (Central)", "Class start (UTC)", "Status", "Note"]];
+    for (const j of jobs) rows.push([j.reg.name, j.reg.email, business, dms, j.reg.tz, ORDER_LABEL[j.reg.order], SESSION_NAMES[j.idx], fmt(j.start, j.reg.tz), fmt(j.start, CENTRAL), j.start, STATUS_TEXT[j.status] || j.status, j.note]);
     const blob = new Blob([rows.map((r) => r.map(csvCell).join(",")).join("\r\n")], { type: "text/csv" });
     const a = h("a", { href: URL.createObjectURL(blob), download: "enrollments-" + ymd(Date.now()) + ".csv" });
     document.body.append(a); a.click(); a.remove();
