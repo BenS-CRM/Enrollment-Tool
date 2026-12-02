@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Class Enrollment Tool</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Class Enrollment Tool</h1>
+    <p id="mode-banner" class="banner" hidden>TEST MODE: nothing will be booked in Calendly.</p>
+  </header>
+
+  <main>
+    <!-- Step 0: access code -->
+    <section id="gate" class="card narrow">
+      <h2>Sign in</h2>
+      <form id="gate-form">
+        <label for="code">Team access code</label>
+        <input id="code" type="password" autocomplete="current-password" required>
+        <button type="submit" class="primary">Continue</button>
+        <p id="gate-msg" class="msg" role="alert"></p>
+      </form>
+    </section>
+
+    <div id="app" hidden>
+      <form id="form" novalidate>
+        <!-- Step 1: store details -->
+        <section class="card">
+          <h2>1. Store details</h2>
+          <div class="grid">
+            <div>
+              <label for="business">Business name</label>
+              <input id="business" type="text" maxlength="200" autocomplete="off">
+            </div>
+            <div>
+              <label for="dms">DMS</label>
+              <select id="dms">
+                <option value="">Choose…</option>
+                <option value="DIS">DIS</option>
+                <option value="Ideal">Ideal</option>
+                <option value="Infinity">Infinity</option>
+              </select>
+            </div>
+            <div>
+              <label for="earliest">Earliest class date</label>
+              <input id="earliest" type="date">
+              <small>Up to 60 days out. Classes are Central time.</small>
+            </div>
+            <div>
+              <label for="deftz">Default time zone for registrants</label>
+              <select id="deftz"></select>
+            </div>
+          </div>
+        </section>
+
+        <!-- Step 2: registrants -->
+        <section class="card">
+          <h2>2. Registrants</h2>
+          <p class="hint">Each person needs a different name and email. Tick the sessions each person should attend. The checkbox in a column header ticks or unticks that session for everyone.</p>
+          <div class="tablewrap">
+            <table id="regs">
+              <thead>
+                <tr>
+                  <th>#</th><th>Name</th><th>Email</th><th>Time zone</th>
+                  <th class="chk"><label><input type="checkbox" data-all="0" checked> S1</label></th>
+                  <th class="chk"><label><input type="checkbox" data-all="1" checked> S2</label></th>
+                  <th class="chk"><label><input type="checkbox" data-all="2" checked> S3</label></th>
+                  <th class="chk"><label><input type="checkbox" data-all="3" checked> S4</label></th>
+                  <th class="chk"><label><input type="checkbox" data-all="4" checked> S5</label></th>
+                  <th><span class="sr">Remove</span></th>
+                </tr>
+              </thead>
+              <tbody id="rows"></tbody>
+            </table>
+          </div>
+          <div class="row-actions">
+            <button type="button" id="add-row">+ Add registrant</button>
+            <button type="button" id="toggle-paste" class="ghost">Paste a list</button>
+          </div>
+          <div id="paste-box" hidden>
+            <label for="paste">One person per line: <code>Name, email</code> (commas or tabs; pasting two columns from a spreadsheet works)</label>
+            <textarea id="paste" rows="5"></textarea>
+            <button type="button" id="paste-add">Add these people</button>
+          </div>
+          <p class="legend">S1 Messenger and Customers · S2 Surveys and Reviews · S3 Impactful Marketing · S4 Automations &amp; Visibility · S5 Deals &amp; Tasks</p>
+        </section>
+
+        <ul id="errors" class="errors" role="alert" hidden></ul>
+        <button type="submit" id="preview" class="primary">Review enrollments</button>
+      </form>
+
+      <!-- Step 3: review -->
+      <section id="plan" class="card" hidden>
+        <h2>3. Review</h2>
+        <div id="plan-body"></div>
+        <label class="confirm"><input type="checkbox" id="confirm"> <span id="confirm-text"></span></label>
+        <div class="row-actions">
+          <button type="button" id="start" class="primary" disabled>Enroll now</button>
+          <button type="button" id="back" class="ghost">Go back and edit</button>
+        </div>
+      </section>
+
+      <!-- Step 4: progress -->
+      <section id="progress" class="card" hidden aria-live="polite">
+        <h2>Enrolling…</h2>
+        <progress id="bar" max="1" value="0"></progress>
+        <p id="progress-text"></p>
+        <p class="hint">Keep this page open. If you close it, you can submit the same list again later; anyone already enrolled is skipped.</p>
+      </section>
+
+      <!-- Step 5: readout -->
+      <section id="readout" class="card" hidden>
+        <h2>Results</h2>
+        <div id="readout-body"></div>
+        <div class="row-actions">
+          <button type="button" id="copy">Copy as text</button>
+          <button type="button" id="csv">Download CSV</button>
+          <button type="button" id="again" class="ghost">Start another batch</button>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
