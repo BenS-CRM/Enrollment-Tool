@@ -33,6 +33,10 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .row-actions { display: flex; gap: 10px; flex-wrap: wrap; margin: 12px 0 4px; }
 .tablewrap { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; min-width: 900px; }
+#regs { min-width: 1060px; }
+#regs input[type=text], #regs input[type=email] { min-width: 150px; }
+#regs .r-tz { min-width: 170px; }
+#regs .r-order { min-width: 170px; }
 .quota { padding-bottom: 8px; }
 .quota-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .quota-big { font-size: 2.2rem; font-weight: 700; line-height: 1; min-width: 2ch; color: var(--accent); }

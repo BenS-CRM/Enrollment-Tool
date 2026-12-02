@@ -217,6 +217,8 @@
       ...[0, 1, 2, 3, 4].map((i) => h("td", { class: "chk" }, h("input", { type: "checkbox", "data-s": i, "aria-label": "Session " + (i + 1), checked: d.sessions ? !!d.sessions[i] : true }))),
       h("td", {}, h("button", { type: "button", class: "ghost", "aria-label": "Remove this registrant", onclick: () => { tr.remove(); renumber(); } }, "✕")),
     );
+    if (d.tz) $(".r-tz", tr).value = d.tz;
+    if (d.order) $(".r-order", tr).value = d.order;
     $("#rows").append(tr);
     renumber();
     return tr;
@@ -331,6 +333,23 @@
     return slots;
   }
 
+  // Ask Calendly who is already in each class, and mark those people so they are skipped.
+  async function markExisting(jobs) {
+    const classes = new Map();
+    for (const j of jobs) classes.set(j.event_type + "|" + j.start, j);
+    for (const [, c] of classes) {
+      const r = await apiRetry(`/enrolled?event_type=${encodeURIComponent(c.event_type)}&start=${encodeURIComponent(c.start)}`);
+      if (r.status === 401) throw Object.assign(new Error("Your session expired. Please sign in again."), { auth: true });
+      if (!r.ok) throw new Error("Could not check who is already enrolled, so nothing was reviewed: " + r.message);
+      const have = new Set(((r.data && r.data.emails) || []).map((e) => String(e).toLowerCase()));
+      for (const j of jobs) {
+        if (j.event_type === c.event_type && j.start === c.start && have.has(j.reg.email)) {
+          j.status = "already"; j.note = "Already enrolled in Calendly";
+        }
+      }
+    }
+  }
+
   /* ------------------------------------------------------------- preview */
   $("#form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -353,7 +372,9 @@
           jobs.push({ reg: r, idx: i, event_type: s.event_type, start: s.start, status: "pending", note: "" });
         }
       });
-      current = { ...c, jobs, test: q.data.dry_run };
+      btn.textContent = "Checking who is already enrolled…";
+      await markExisting(jobs);
+      current = { ...c, jobs, test: q.data.dry_run, q: q.data, deferred: [] };
       renderPlan(q.data);
     } catch (err) {
       if (err.auth) signOut(err.message); else showErrors([err.message]);
@@ -362,17 +383,28 @@
     }
   });
 
+  // Keep only the first k people in this run; the rest stay in the form for a later batch.
+  function trimTo(k) {
+    const keep = current.regs.slice(0, k);
+    current.deferred = [...(current.deferred || []), ...current.regs.slice(k)];
+    current.regs = keep;
+    current.jobs = current.jobs.filter((j) => keep.includes(j.reg));
+    renderPlan(current.q);
+  }
+
   function renderPlan(q) {
     const { jobs, regs, business, dms, test } = current;
     showQuota(q);
     const w = q.windows;
-    const n = jobs.length;
+    const n = jobs.filter((j) => j.status === "pending").length; // bookings still to make
+    const already = jobs.length - n;
     const mins = Math.max(1, Math.ceil(n / Math.max(1, w.minute.cap)));
     const body = $("#plan-body");
     body.replaceChildren();
 
     body.append(h("p", {}, h("strong", { text: business }), " · " + dms + " · " + regs.length + " registrant" + (regs.length === 1 ? "" : "s") + " · " + n + " booking" + (n === 1 ? "" : "s")));
 
+    if (already) body.append(h("p", { class: "hint", text: `${already} enrollment${already === 1 ? " is" : "s are"} skipped because that person is already in that class.` }));
     const classMap = new Map(); // one row per distinct class
     for (const j of jobs) {
       const k = j.idx + "|" + j.start;
@@ -389,7 +421,7 @@
     const personRows = regs.map((r) => h("tr", {},
       h("td", { text: r.name }), h("td", { text: r.tz.replace(/_/g, " ") }), h("td", { text: ORDER_LABEL[r.order] }),
       h("td", {}, jobs.filter((j) => j.reg === r).map((j) =>
-        h("div", {}, "S" + (j.idx + 1) + ": " + fmt(j.start, r.tz))))));
+        h("div", {}, "S" + (j.idx + 1) + ": " + fmt(j.start, r.tz) + (j.status === "already" ? " (already enrolled, skipped)" : ""))))));
     body.append(h("h3", { text: "Times in each person's own time zone" }));
     body.append(h("div", { class: "tablewrap" }, h("table", { class: "result-table" },
       h("thead", {}, h("tr", {}, h("th", { text: "Name" }), h("th", { text: "Time zone" }), h("th", { text: "Order" }), h("th", { text: "Class times" }))),
@@ -401,10 +433,31 @@
       `This batch needs ${n} booking${n === 1 ? "" : "s"} and will take about ${mins} minute${mins === 1 ? "" : "s"}.`,
     ];
     body.append(h("p", { class: "hint", text: lines.join(" ") }));
+    // The limits apply in test mode too, so a test behaves like the real thing.
+    const avail = Math.max(0, Math.min(w.hour.remaining, w.day.remaining));
     let blocked = "";
-    if (!test && n > w.day.remaining) blocked = `Today's booking limit would be exceeded (${w.day.remaining} left). Enroll fewer people or sessions, or come back tomorrow.`;
-    else if (!test && n > w.hour.remaining) blocked = `This hour's booking limit would be exceeded (${w.hour.remaining} left). Enroll fewer people or sessions now, or wait and try again later.`;
-    if (blocked) body.append(h("p", { class: "bad", role: "alert", text: blocked }));
+    if (n > avail) {
+      const dayLimited = w.day.remaining <= w.hour.remaining;
+      blocked = `This batch needs ${n} enrollments but only ${avail} are available right now (${dayLimited ? "today's" : "this hour's"} limit). The tool cannot hold the rest and finish them automatically later.`;
+      body.append(h("p", { class: "bad", role: "alert", text: blocked }));
+      let k = 0, used = 0;
+      for (const r of regs) {
+        const cnt = jobs.filter((j) => j.reg === r && j.status === "pending").length;
+        if (used + cnt > avail) break;
+        used += cnt; k++;
+      }
+      if (k > 0) {
+        body.append(h("p", { class: "hint", text: `You can enroll the first ${k} ${k === 1 ? "person" : "people"} now (${used} enrollments). The other ${regs.length - k} stay in the form. Check the number at the top of the page later: it grows as earlier bookings age out of the hour and the day.` }));
+        body.append(h("button", { type: "button", onclick: () => trimTo(k) }, `Enroll only the first ${k} now`));
+      } else {
+        const wait = w.day.remaining <= 0 ? w.day.resets_in : w.hour.resets_in;
+        body.append(h("p", { class: "hint", text: `Not even one person fits right now. The next opening is in about ${dur(wait)}.` }));
+      }
+    }
+    if (current.deferred && current.deferred.length) {
+      body.append(h("p", { class: "hint", text: `Staying in the form for later: ${current.deferred.map((r) => r.name).join(", ")}.` }));
+      body.append(h("button", { type: "button", onclick: downloadRemaining }, `Download these ${current.deferred.length} as a CSV`));
+    }
 
     $("#confirm-text").textContent = test
       ? "I understand this is a test run: nothing will be sent to Calendly and no emails will go out."
@@ -440,6 +493,7 @@
     for (let i = 0; i < jobs.length; i++) {
       const j = jobs[i];
       const label = `Enrolling ${i + 1} of ${jobs.length}: ${j.reg.name} in Session ${j.idx + 1}.`;
+      if (j.status === "already") { bar.value = i + 1; continue; } // found in Calendly at review time
       $("#progress-text").textContent = label;
       if (stopped) { j.status = "skipped"; j.note = stopped; bar.value = i + 1; continue; }
 
@@ -486,6 +540,10 @@
     const body = $("#readout-body");
     body.replaceChildren(h("p", {}, h("strong", { text: business }), " · " + dms + " · "), h("p", { class: (tally.error || tally.skipped) ? "bad" : "ok", text: summary }));
 
+    if (current.deferred && current.deferred.length) {
+      body.append(h("p", { class: "bad", text: "Not enrolled yet (kept in the form for later): " + current.deferred.map((r) => r.name).join(", ") + "." }));
+      body.append(h("button", { type: "button", onclick: downloadRemaining }, `Download these ${current.deferred.length} as a CSV`));
+    }
     const head = h("tr", {}, h("th", { text: "Name" }), h("th", { text: "Email" }), h("th", { text: "Time zone" }),
       ...[0, 1, 2, 3, 4].map((i) => h("th", { text: "S" + (i + 1) })));
     const rows = regs.map((r) => h("tr", {}, h("td", { text: r.name }), h("td", { text: r.email }), h("td", { text: r.tz.replace(/_/g, " ") }),
@@ -513,6 +571,68 @@
     }
     return out.join("\n");
   }
+  /* ------------------------------------- save and reload the leftover people */
+  function saveCsv(rows, filename) {
+    const blob = new Blob([rows.map((r) => r.map(csvCell).join(",")).join("\r\n")], { type: "text/csv" });
+    const a = h("a", { href: URL.createObjectURL(blob), download: filename });
+    document.body.append(a); a.click(); a.remove();
+  }
+  function downloadRemaining() {
+    const list = (current && current.deferred) || [];
+    const rows = [["Name", "Email", "Business", "DMS", "Time zone", "Class order", "S1", "S2", "S3", "S4", "S5"]];
+    for (const r of list) rows.push([r.name, r.email, current.business, current.dms, r.tz, ORDER_LABEL[r.order], ...r.sessions.map((on) => (on ? "Yes" : ""))]);
+    saveCsv(rows, "remaining-" + ymd(Date.now()) + ".csv");
+  }
+  function parseCsv(text) {
+    const rows = []; let row = [], cell = "", quoted = false;
+    text = text.replace(/^﻿/, "");
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (quoted) {
+        if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else quoted = false; } else cell += ch;
+      } else if (ch === '"') quoted = true;
+      else if (ch === ",") { row.push(cell); cell = ""; }
+      else if (ch === "\n" || ch === "\r") { if (ch === "\r" && text[i + 1] === "\n") i++; row.push(cell); rows.push(row); row = []; cell = ""; }
+      else cell += ch;
+    }
+    if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+    return rows.filter((r) => r.some((c) => c.trim() !== ""));
+  }
+  async function loadCsvFile(file) {
+    const rows = parseCsv(await file.text());
+    const head = (rows[0] || []).map((x) => x.trim().toLowerCase());
+    const col = (...names) => head.findIndex((x) => names.includes(x));
+    const iEmail = col("email");
+    if (rows.length < 2 || iEmail < 0) { showErrors(["That file needs a header row with at least an Email column, and one row per person."]); return; }
+    const iName = col("name"), iBiz = col("business"), iDms = col("dms"), iTz = col("time zone", "timezone"), iOrd = col("class order", "order");
+    const iS = [1, 2, 3, 4, 5].map((n) => col("s" + n));
+    const yes = (v) => /^(y|yes|x|1|true)$/i.test((v || "").trim());
+    const get = (r, i) => (i >= 0 ? (r[i] || "").trim() : "");
+    $$("#rows tr").filter((tr) => !$(".r-name", tr).value.trim() && !$(".r-email", tr).value.trim()).forEach((tr) => tr.remove());
+    let added = 0;
+    for (const r of rows.slice(1, 201)) {
+      const email = get(r, iEmail);
+      if (!email) continue;
+      const ord = get(r, iOrd).toLowerCase();
+      addRow({
+        name: get(r, iName), email, tz: get(r, iTz),
+        order: ord.startsWith("next") ? "next" : ord.startsWith("in") ? "inorder" : "",
+        sessions: iS.every((i) => i < 0) ? undefined : iS.map((i) => i >= 0 && yes(r[i])),
+      });
+      if (!$("#business").value.trim() && get(r, iBiz)) $("#business").value = get(r, iBiz);
+      if (!$("#dms").value && Object.keys(S1).includes(get(r, iDms))) $("#dms").value = get(r, iDms);
+      added++;
+    }
+    renumber();
+    showErrors(added ? [] : ["No people were found in that file."]);
+  }
+  $("#load-csv").addEventListener("click", () => $("#csv-file").click());
+  $("#csv-file").addEventListener("change", async (e) => {
+    const f = e.target.files[0];
+    if (f) await loadCsvFile(f);
+    e.target.value = "";
+  });
+
   function csvCell(v) {
     let s = String(v == null ? "" : v);
     if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; // keep spreadsheets from running pasted text as formulas
@@ -533,7 +653,10 @@
   });
   $("#again").addEventListener("click", () => {
     $("#readout").hidden = true; $("#plan").hidden = true; $("#form").hidden = false;
-    $("#rows").replaceChildren(); addRow(); addRow(); current = null;
+    const keep = (current && current.deferred) || [];
+    $("#rows").replaceChildren();
+    if (keep.length) keep.forEach((r) => addRow(r)); else { addRow(); addRow(); }
+    current = null;
     window.scrollTo({ top: 0, behavior: "smooth" });
   });
 
